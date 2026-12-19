@@ -26,6 +26,53 @@ $('#cancel').onclick=()=>dialog.close()
 const party=[['section','Section',1],['courseName','Course'],['courseCode','Code'],['semester','Semester'],['year','School year'],['schedule','Schedule'],['room','Room']]
 const profile=[['firstName','First name',1],['middleName','Middle name'],['lastName','Last name',1],['number','Student number',1],['email','Email'],['contact','Contact'],['program','Program'],['city','City'],['province','Province'],['school','School'],['notes','Notes']]
 const name=s=>esc([s.lastName,[s.firstName,s.middleName].filter(Boolean).join(' ')].join(', '))
+function photo(s){
+ for(let [k,v] of Object.entries(s)){
+  if(!/photo|picture|image|avatar|portrait/i.test(k)||typeof v!=='string'||!v.trim())continue
+  v=v.trim()
+  if(/^data:image\/(jpeg|jpg|png|webp|gif);base64,/i.test(v))return v
+  if(/^(\/9j\/|iVBOR|UklGR)/.test(v))return 'data:image/'+(v.startsWith('/')?'jpeg':v.startsWith('i')?'png':'webp')+';base64,'+v
+  try{
+   let u=new URL(v)
+   if(u.protocol!=='https:')continue
+   if(['drive.google.com','docs.google.com'].includes(u.hostname)){
+    let fid=u.searchParams.get('id')||u.pathname.match(/\/d\/([\w-]+)/)?.[1]
+    if(fid&&/^[\w-]+$/.test(fid))return 'https://drive.google.com/thumbnail?sz=w640&id='+fid
+   }
+   if(u.hostname.endsWith('.googleusercontent.com'))return u.href
+  }catch{}
+ }
+ return ''
+}
+function portrait(s,big=false){
+ const src=photo(s),size=big?144:52
+ return '<span style="display:inline-grid;grid-template:100% / 100%;place-items:center;background:#493858;border-radius:12px;overflow:hidden;width:'+size+'px;height:'+size+'px;vertical-align:middle;'+(big?'':'float:left;margin-right:12px;')+'"><span style="grid-area:1/1">'+esc((s.firstName[0]||'')+(s.lastName[0]||''))+'</span>'+(src?'<img referrerpolicy="no-referrer" alt="" loading="lazy" style="grid-area:1/1;width:100%;min-width:0;min-height:0;object-fit:cover;width:100%;height:100%;image-rendering:auto;background:#493858" src="'+esc(src)+'" onerror="this.hidden=true">':'')+'</span>'
+}
+function inspectMember(c,s,editMember){
+ const panel=document.createElement('dialog')
+ panel.style.maxHeight='88dvh'
+ let history=[...c.sessions].sort((a,b)=>b.date.localeCompare(a.date)).filter(t=>t.marks[s.id]&&t.marks[s.id]!=='UNCHECKED')
+ let n=history.filter(t=>t.marks[s.id]==='UNEXCUSED').length
+ panel.innerHTML='<nav><button id="back">Close</button><span class=grow></span><button class=gold id="modify">Edit profile</button></nav><center>'+portrait(s,true)+'<small style="display:block" id="photoNote"></small><h2>'+name(s)+'</h2>'+esc(c.section)+' · '+esc(s.number)+'</center><h3>'+n+' unexcused absence'+(n===1?'':'s')+'</h3>'+profile.slice(4).filter(([k])=>s[k]).map(([k,l])=>'<p><small>'+l+'</small><br>'+esc(s[k])+'</p>').join('')+'<h3>Attendance history</h3>'+(history.map(t=>'<div class=row><span class=grow>'+esc(t.date)+'</span>'+statuses[t.marks[s.id]]+'</div>').join('')||'No attendance recorded.')
+ document.body.append(panel)
+ panel.onclose=()=>panel.remove()
+ panel.querySelector('#back').onclick=()=>panel.close()
+ panel.querySelector('#modify').onclick=()=>{panel.close();editMember(s)}
+ let pic=panel.querySelector('img'),note=panel.querySelector('#photoNote')
+ if(pic){
+  if(photo(s).startsWith('https://drive.google.com/')){
+   let link=document.createElement('a')
+   link.href='https://drive.google.com/open?id='+new URL(photo(s)).searchParams.get('id')
+   link.target='_blank';link.rel='noreferrer';link.textContent='Open original in Drive';link.style.color='#ffda89'
+   note.after(link)
+  }
+  pic.onerror=()=>{pic.hidden=true;note.textContent='Photo unavailable. Check your connection or Drive access.'}
+  pic.parentElement.style.cursor='zoom-in'
+  pic.parentElement.onclick=()=>{let box=pic.parentElement;box.style.width=box.style.height=box.style.width==='144px'?Math.min(panel.clientWidth-50,410)+'px':'144px';pic.style.objectFit=box.style.width==='144px'?'cover':'contain'}
+ }else note.textContent='No usable photo in this record'
+ panel.showModal()
+}
+
 function render(){
  let c=book.classes[idx],actions=[]
  function btn(label,fn,cls=''){return '<button class="'+cls+'" data-i="'+(actions.push(fn)-1)+'">'+label+'</button>'}
@@ -49,7 +96,7 @@ function render(){
  html+='<nav><input aria-label="Attendance date" type=date value="'+day+'"><select aria-label="Past sessions"><option value="">History</option>'+c.sessions.map(t=>t.date).sort().reverse().map(d=>'<option>'+d+'</option>').join('')+'</select>'+(active.length?btn('All present',()=>{if(!session||confirm('Mark every active member present for '+day+'?'))mark(active)}):'')+'</nav><p>'+count('PRESENT')+' present · '+count('UNEXCUSED')+' absent · '+active.length+' active</p>'+(active.length?'':btn('Add members',()=>go(idx,1)))}
  if(tab<2)for(let s of (tab?c.students:active)){
  let n=c.sessions.filter(t=>t.marks[s.id]==='UNEXCUSED').length,v=session?.marks[s.id]||'UNCHECKED'
- html+='<div class=row>'+btn(name(s)+'<br><small>'+esc(s.number)+' · <span class="'+(n>=6?'red':n>=3?'yellow':'')+'">'+n+' absences</span></small>',()=>student(s),'name grow')+(tab?btn(s.dropped?'Restore':'Drop',()=>{if(confirm((s.dropped?'Restore':'Drop')+' this member and retain history?')){s.dropped=!s.dropped;save()}}):btn(statuses[v],()=>mark([s]),v))+'</div>'}
+ html+='<div class=row>'+btn(portrait(s)+name(s)+'<br><small>'+esc(s.number)+' · <span class="'+(n>=6?'red':n>=3?'yellow':'')+'">'+n+' absences</span></small>',()=>inspectMember(c,s,student),'name grow')+(tab?btn(s.dropped?'Restore':'Drop',()=>{if(confirm((s.dropped?'Restore':'Drop')+' this member and retain history?')){s.dropped=!s.dropped;save()}}):btn(statuses[v],()=>mark([s]),v))+'</div>'}
  if(tab===2){
  html+=active.length?btn('+ Random factions',()=>edit('Random factions',[['purpose','Activity',1]],{},v=>{
  let size=Number(v.size),groups=Array.from({length:size},(_,i)=>({id:id(),name:'Group '+(i+1),studentIds:[]})),pool=[...active]
@@ -64,4 +111,4 @@ $('#restore').onclick=()=>$('#file').click()
 $('#file').onchange=async e=>{let f=e.target.files[0];if(!f)return;e.target.value=''
  try{let b=validate(JSON.parse(await f.text()));if(confirm('Replace all web records with '+b.classes.length+' parties and '+b.classes.reduce((n,c)=>n+c.students.length,0)+' members? Save a backup first if needed.')){idx=-1;archive=false;save(b)}}catch{alert('Invalid backup. Your records are unchanged.')}}
 render()
-if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').then(()=>navigator.serviceWorker.ready).then(()=>$('#state').textContent='Offline ready').catch(()=>$('#state').textContent='Offline unavailable')
+if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').then(()=>navigator.serviceWorker.ready).then(()=>$('#state').textContent='Offline ready · 1.1').catch(()=>$('#state').textContent='Offline unavailable')
