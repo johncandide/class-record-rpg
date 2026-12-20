@@ -71,7 +71,71 @@ function inspectMember(c,s,editMember){
   pic.parentElement.style.cursor='zoom-in'
   pic.parentElement.onclick=()=>{let box=pic.parentElement;box.style.width=box.style.height=box.style.width==='144px'?Math.min(panel.clientWidth-50,410)+'px':'144px';pic.style.objectFit=box.style.width==='144px'?'cover':'contain'}
  }else note.textContent='No usable photo in this record'
- panel.showModal();observePics(panel)
+ outsideClose(panel);panel.showModal();observePics(panel)
+}
+
+const orderKey='crpg-order',alphabet=new Intl.Collator('fil',{sensitivity:'base',numeric:true})
+let first=localStorage.getItem(orderKey)?.startsWith('first')||false
+let descending=localStorage.getItem(orderKey)?.endsWith('desc')||false
+function orderLabel(s){
+ return first?esc([s.firstName,s.middleName,s.lastName].filter(Boolean).join(' ')):name(s)
+}
+function sortedRoster(list){
+ const keys=first?['firstName','lastName','middleName','number']:['lastName','firstName','middleName','number']
+ return [...list].sort((a,b)=>{
+  for(let k of keys){
+   let diff=alphabet.compare((a[k]||'').trim(),(b[k]||'').trim())
+   if(diff)return descending?-diff:diff
+  }
+  return 0
+ })
+}
+function sortBy(given,reverse){
+ first=given;descending=reverse
+ localStorage.setItem(orderKey,(first?'first':'last')+(descending?'desc':'asc'));render()
+}
+function outsideClose(panel){
+ const outside=e=>{
+  const r=panel.getBoundingClientRect()
+  return e.target===panel&&(e.clientX<r.left||e.clientX>=r.right||e.clientY<r.top||e.clientY>=r.bottom)
+ }
+ let started=false
+ panel.addEventListener('pointerdown',e=>{started=outside(e)})
+ panel.addEventListener('click',e=>{if(started&&outside(e)){e.preventDefault();panel.close()}started=false})
+}
+const rounds=new Map()
+function eligible(c,date,unmarked){
+ const marks=c.sessions.find(t=>t.date===date)?.marks||{}
+ return c.students.filter(s=>!s.dropped&&(['PRESENT','LATE'].includes(marks[s.id])||(unmarked&&(!marks[s.id]||marks[s.id]==='UNCHECKED'))))
+}
+function drawOne(pool,seen){
+ const left=pool.filter(s=>!seen.has(s.id))
+ if(!left.length)return null
+ const selected=left[Math.floor(Math.random()*left.length)]
+ seen.add(selected.id);return selected
+}
+function recite(c){
+ const key=JSON.stringify([c.id,day])
+ if(!rounds.has(key))rounds.set(key,{seen:new Set(),extra:false,last:null})
+ const round=rounds.get(key),panel=document.createElement('dialog')
+ panel.setAttribute('aria-label','Recitation')
+ panel.style.textAlign='center'
+ panel.innerHTML='<nav style="margin-top:0"><h3 class=grow>Recitation</h3><button data-close>Close</button></nav><small>'+esc(c.section)+' · '+esc(day)+'</small><label style="display:flex;align-items:center;justify-content:center;gap:8px"><input type=checkbox style="width:22px;height:22px;min-height:0;margin:0">Include unmarked students</label><div aria-live="polite"></div><nav style="margin-bottom:0"><button data-reset>Reset round</button><button data-next class="gold grow">Draw</button></nav>'
+ const get=x=>panel.querySelector(x),output=get('[aria-live]'),next=get('[data-next]'),toggle=get('input')
+ toggle.checked=round.extra
+ function refresh(){
+  let pool=eligible(c,day,round.extra),last=pool.find(s=>s.id===round.last)
+  let left=pool.filter(s=>!round.seen.has(s.id)).length
+  output.innerHTML=(last?portrait(last,true)+'<h2 style="font-size:32px">'+orderLabel(last)+'</h2><small>'+esc(last.number)+'</small>':'')+'<p>'+(pool.length?(left?left+' of '+pool.length+' remaining':'Round complete · '+pool.length+' called'):round.extra?'No eligible students.':'Mark students present or late, or include unmarked students.')+'</p>'
+  observePics(output)
+  next.disabled=!left;next.textContent=!left?'No draws left':last?'Draw next':'Draw'
+  get('[data-reset]').disabled=!round.seen.size
+ }
+ toggle.onchange=()=>{round.extra=toggle.checked;refresh()}
+ next.onclick=()=>{round.last=drawOne(eligible(c,day,round.extra),round.seen)?.id;refresh()}
+ get('[data-reset]').onclick=()=>{round.seen.clear();round.last=null;refresh()}
+ get('[data-close]').onclick=()=>panel.close()
+ panel.onclose=()=>panel.remove();outsideClose(panel);document.body.append(panel);panel.showModal();refresh()
 }
 
 function draw(){
@@ -95,9 +159,10 @@ function draw(){
  if(tab===0){
  let count=v=>active.filter(s=>session?.marks[s.id]===v).length
  html+='<nav><input aria-label="Attendance date" type=date value="'+day+'"><select aria-label="Past sessions"><option value="">History</option>'+c.sessions.map(t=>t.date).sort().reverse().map(d=>'<option>'+d+'</option>').join('')+'</select>'+(active.length?btn('All present',()=>{if(!session||confirm('Mark every active member present for '+day+'?'))mark(active)}):'')+'</nav><p>'+count('PRESENT')+' present · '+count('UNEXCUSED')+' absent · '+active.length+' active</p>'+(active.length?'':btn('Add members',()=>go(idx,1)))}
- if(tab<2)for(let s of (tab?c.students:active)){
+ if(tab<2)html+='<nav aria-label="Roster order">'+btn('First name',()=>sortBy(true,descending),first?'on':'')+btn('Last name',()=>sortBy(false,descending),first?'':'on')+btn(descending?'Z → A':'A → Z',()=>sortBy(first,!descending))+'<span class=grow></span>'+btn('Recitation',()=>recite(c),'gold')+'</nav>'
+ if(tab<2)for(let s of sortedRoster(tab?c.students:active)){
  let n=c.sessions.filter(t=>t.marks[s.id]==='UNEXCUSED').length,v=session?.marks[s.id]||'UNCHECKED'
- html+='<div class=row>'+btn(portrait(s)+name(s)+'<br><small>'+esc(s.number)+' · <span class="'+(n>=6?'red':n>=3?'yellow':'')+'">'+n+' absences</span></small>',()=>inspectMember(c,s,student),'name grow')+(tab?btn(s.dropped?'Restore':'Drop',()=>{if(confirm((s.dropped?'Restore':'Drop')+' this member and retain history?')){s.dropped=!s.dropped;save()}}):btn(statuses[v],()=>mark([s]),v))+'</div>'}
+ html+='<div class=row>'+btn(portrait(s)+orderLabel(s)+'<br><small>'+esc(s.number)+' · <span class="'+(n>=6?'red':n>=3?'yellow':'')+'">'+n+' absences</span></small>',()=>inspectMember(c,s,student),'name grow')+(tab?btn(s.dropped?'Restore':'Drop',()=>{if(confirm((s.dropped?'Restore':'Drop')+' this member and retain history?')){s.dropped=!s.dropped;save()}}):btn(statuses[v],()=>mark([s]),v))+'</div>'}
  if(tab===2){
  html+=active.length?btn('+ Random factions',()=>edit('Random factions',[['purpose','Activity',1]],{},v=>{
  let size=Number(v.size),groups=Array.from({length:size},(_,i)=>({id:id(),name:'Group '+(i+1),studentIds:[]})),pool=[...active]
@@ -111,4 +176,4 @@ $('#backup').onclick=()=>{let a=document.createElement('a');a.href=URL.createObj
 $('#restore').onclick=()=>$('#file').click()
 $('#file').onchange=async e=>{let f=e.target.files[0];if(!f)return;e.target.value=''
  try{let b=validate(JSON.parse(await f.text()));if(confirm('Replace all web records with '+b.classes.length+' parties and '+b.classes.reduce((n,c)=>n+c.students.length,0)+' members? Save a backup first if needed.')){idx=-1;archive=false;save(b)}}catch{alert('Invalid backup. Your records are unchanged.')}}
-if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').then(()=>navigator.serviceWorker.ready).then(()=>$('#state').textContent='App ready · 2.0').catch(()=>$('#state').textContent='Offline unavailable')
+if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').then(()=>navigator.serviceWorker.ready).then(()=>$('#state').textContent='App ready · 2.1').catch(()=>$('#state').textContent='Offline unavailable')

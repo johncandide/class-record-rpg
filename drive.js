@@ -68,7 +68,7 @@ function authorize(wantPhotos){
 async function request(path,opts={}){
  if(!token||Date.now()>=expiry){connected=false;controls();throw Error('Reconnect Google Drive to continue.')}
  const response=await fetch(path.startsWith('https:')?path:api+path,{...opts,cache:'no-store',headers:{...opts.headers,Authorization:'Bearer '+token},signal:AbortSignal.timeout(45000)})
- if(response.status===401){connected=false;token=''}
+ if(response.status===401){forgetGrant();connected=false;token=''}
  if(!response.ok)throw Error('Drive '+response.status+(response.status===401?' · Reconnect to continue.':' · Check permissions and retry.'))
  return response
 }
@@ -170,7 +170,7 @@ async function sync(){
  if(pins.size)storePins()
  book=validate({format:'ClassRecordRPG',version:1,classes:[...merged.values()].sort((a,b)=>a.section.localeCompare(b.section))})
  saved=new Map(book.classes.map(c=>[c.id,structuredClone(c)]))
- localStorage.setItem(accountKey,owner);mode='drive';connected=true;idx=book.classes.findIndex(c=>c.id===current)
+ localStorage.setItem(accountKey,owner);mode='drive';connected=true;rememberGrant();idx=book.classes.findIndex(c=>c.id===current)
  render();say(warnings?'Both versions saved. Review conflict copies.':'Synced · '+new Date().toLocaleTimeString())
  if(warnings)alert('Different versions were preserved as separate classes. Review the conflict copies before taking attendance.')
  }catch(e){say('Sync incomplete · '+e.message+' Keep open and retry.')}
@@ -193,6 +193,7 @@ function review(){
 }
 function disconnect(){
  if(dirty.size){say('Sync pending edits before disconnecting.');return}
+ forgetGrant();connected=false;token=""
  location.reload()
 }
 const photoCache=k=>'crpg-photos-'+encodeURIComponent(k)
@@ -295,3 +296,37 @@ setInterval(()=>{
  if(Date.now()>=expiry){connected=false;say('Reconnect Google Drive.');return}
  if(dirty.size||idx<0)sync()
 },90000)
+const sessionKey='crpg-resume'
+function forgetGrant(){
+ try{
+ const slot=sessionStorage.getItem(sessionKey)
+ sessionStorage.removeItem(sessionKey)
+ navigator.serviceWorker?.controller?.postMessage({op:'forget',slot})
+ }catch{}
+}
+function rememberGrant(){
+ try{
+ const worker=navigator.serviceWorker?.controller
+ if(!worker||!owner||!connected||!token)return
+ const slot=sessionStorage.getItem(sessionKey)||id()
+ sessionStorage.setItem(sessionKey,slot)
+ worker.postMessage({op:'remember',slot,grant:{owner,token,expiry,photos}})
+ }catch{}
+}
+function restoreGrant(){
+ try{
+ const slot=sessionStorage.getItem(sessionKey),worker=navigator.serviceWorker?.controller
+ if(!owner||!slot||!worker||performance.getEntriesByType('navigation')[0]?.type!=='reload')return
+ const channel=new MessageChannel()
+ channel.port1.onmessage=async({data})=>{
+ channel.port1.close()
+ if(!data||data.owner!==owner||data.expiry<=Date.now()+15000||token||busy)return
+ token=data.token;expiry=data.expiry;photos=data.photos
+ if(navigator.onLine)await sync()
+ }
+ worker.postMessage({op:'resume',slot},[channel.port2])
+ setTimeout(()=>channel.port1.close(),2500)
+ }catch{}
+}
+addEventListener('pagehide',rememberGrant)
+restoreGrant()
