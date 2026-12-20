@@ -176,4 +176,4 @@ $('#backup').onclick=()=>{let a=document.createElement('a');a.href=URL.createObj
 $('#restore').onclick=()=>$('#file').click()
 $('#file').onchange=async e=>{let f=e.target.files[0];if(!f)return;e.target.value=''
  try{let b=validate(JSON.parse(await f.text()));if(confirm('Replace all web records with '+b.classes.length+' parties and '+b.classes.reduce((n,c)=>n+c.students.length,0)+' members? Save a backup first if needed.')){idx=-1;archive=false;save(b)}}catch{alert('Invalid backup. Your records are unchanged.')}}
-if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').then(()=>navigator.serviceWorker.ready).then(()=>$('#state').textContent='App ready · 2.1').catch(()=>$('#state').textContent='Offline unavailable')
+if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').then(()=>navigator.serviceWorker.ready).then(()=>$('#state').textContent='App ready · 2.2').catch(()=>$('#state').textContent='Offline unavailable')

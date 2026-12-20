@@ -20,6 +20,7 @@ function controls(){
  if(!connected)action('Connect Google Drive',()=>authorize(photos),true)
  else{
   action('Sync now',sync,true)
+  if(!c||!c.archived)action('Sync roster from Google Sheets',reviewRoster)
   if(!photos)action('Enable Drive photos',()=>authorize(true))
   if(c)action(pins.has(c.id)?'Remove offline copy':'Available offline',()=>togglePin(c))
   if(c&&pins.has(c.id)&&photos)action('Refresh photos',()=>downloadPhotos(c))
@@ -173,6 +174,7 @@ async function sync(){
  localStorage.setItem(accountKey,owner);mode='drive';connected=true;rememberGrant();idx=book.classes.findIndex(c=>c.id===current)
  render();say(warnings?'Both versions saved. Review conflict copies.':'Synced · '+new Date().toLocaleTimeString())
  if(warnings)alert('Different versions were preserved as separate classes. Review the conflict copies before taking attendance.')
+ return !warnings
  }catch(e){say('Sync incomplete · '+e.message+' Keep open and retry.')}
  finally{busy=false;controls()}
 }
@@ -330,3 +332,123 @@ function restoreGrant(){
 }
 addEventListener('pagehide',rememberGrant)
 restoreGrant()
+
+// Resolve the existing private response sheet without publishing its URL.
+async function sourceRows(){
+ const q=new URLSearchParams({q:"trashed=false and mimeType='application/vnd.google-apps.spreadsheet' and name contains 'Student'",fields:'nextPageToken,files(id)',pageSize:'1000',spaces:'drive'})
+ do{
+  let result=await (await request('files?'+q)).json()
+  for(let {id} of result.files){
+   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(id))
+   if(Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('')!=='cc945ffbdc6d1b3b54fe502d36ba6437fd6bde9763b7a4f92ae27335996108bd')continue
+   let csv=await (await request('files/'+encodeURIComponent(id)+'/export?mimeType=text%2Fcsv')).text()
+   return rosterCSV(csv)
+  }
+  if(!result.nextPageToken)break
+  q.set('pageToken',result.nextPageToken)
+ }while(true)
+ throw Error('Student profile sheet unavailable. Check Drive access and the sheet name.')
+}
+function rosterCSV(csv){
+ let rows=[],row=[],field='',quoted=false
+ for(let i=0;i<csv.length;i++){
+  const ch=csv[i]
+  if(ch==='"'){
+   if(quoted&&csv[i+1]==='"'){field+='"';i++}
+   else quoted=!quoted
+  }else if(!quoted&&(ch===','||ch==='\n'||ch==='\r')){
+   row.push(field.trim());field=''
+   if(ch!==','){if(row.some(Boolean))rows.push(row);row=[]}
+  }else field+=ch
+ }
+ if(quoted)throw Error('Incomplete sheet export.')
+ if(row.length||field){row.push(field.trim());rows.push(row)}
+ const headers=rows.shift()||[]
+ const keys=['','email','photoLink','firstName','middleName','lastName','number','city','province','contact','program','section','school','year']
+ const labels=['Timestamp','Email','Upload your 2x2 photo','First Name','Middle Name','Last Name','Student Number','City or Municipality','Province','Contact Number','Degree Program','Section','Full Name of Cooperating School','School Year']
+ const columns=labels.map(l=>headers.indexOf(l))
+ if(!rows.length||columns.includes(-1))throw Error('Check the response sheet headers. No changes made.')
+ return rows.map(r=>Object.fromEntries(keys.slice(1).map((k,i)=>[k,r[columns[i+1]]||''])))
+}
+const tidy=v=>String(v??'').trim().toLowerCase().replace(/\s+/g,' ')
+const numKey=v=>tidy(v).replace(/[\s-]/g,'')
+const yearKey=v=>tidy(v).replace(/^(\d{4})\s*[-–/]\s*(?:20)?(\d\d)$/,'$1-$2')
+const samePerson=(a,b)=>tidy(a.firstName)===tidy(b.firstName)&&tidy(a.lastName)===tidy(b.lastName)
+function rosterPlan(c,rows){
+ let add=[],review=[],duplicates=0
+ let programs=new Set(c.students.map(s=>tidy(s.program)).filter(Boolean))
+ let group=rows.filter(s=>tidy(s.section)===tidy(c.section)&&(!s.year||!c.year||yearKey(s.year)===yearKey(c.year)))
+ let known=[...c.students,...(c.removedStudents||[])]
+ for(let s of group){
+  const number=numKey(s.number),mail=tidy(s.email)
+  if(!number||!s.firstName||!s.lastName){review.push(s);continue}
+  if(known.some(x=>numKey(x.number)===number))continue
+  if((programs.size&&!programs.has(tidy(s.program)))||known.some(x=>samePerson(s,x)||mail&&tidy(x.email)===mail)||
+    group.some(x=>x!==s&&(numKey(x.number)===number?(!samePerson(x,s)||tidy(x.email)!==mail):samePerson(x,s)||mail&&tidy(x.email)===mail))){
+   review.push(s);continue
+  }
+  if(add.some(x=>numKey(x.number)===number)){duplicates++;continue}
+  add.push(s)
+ }
+ return {add,review,duplicates,count:group.length}
+}
+function appendRoster(original,choices){
+ const updated=structuredClone(original)
+ for(let [cid,student] of choices){
+  const c=updated.classes.find(x=>x.id===cid)
+  check(c&&!c.archived&&rosterPlan(c,[student]).add.length===1)
+  const {section,year,...data}=student
+  c.students.push({...data,id:id(),dropped:false,notes:''})
+ }
+ for(let [i,c] of updated.classes.entries()){
+  let old=original.classes[i]
+  check(eq({...c,students:c.students.slice(0,old.students.length)},old))
+ }
+ return validate(updated)
+}
+async function reviewRoster(){
+ if(!photos){alert('Enable Drive photos first. The same read permission allows access to the private roster sheet.');return}
+ if(!navigator.onLine||dirty.size){say('Connect and finish syncing before reviewing rosters.');return}
+ let selected=book.classes[idx]?.id
+ if(!await sync())return
+ busy=true;say('Checking Google Sheets…')
+ try{
+ const rows=await sourceRows()
+ const classes=book.classes.filter(c=>!c.archived&&!c.section.includes('(conflict copy)')&&(!selected||c.id===selected))
+ if(!classes.length)throw Error('Open an active class or return to Party hall.')
+ const panel=document.createElement('dialog'),choices=[]
+ panel.style.width='min(96%,680px)'
+ panel.innerHTML='<h3>Sync roster from Google Sheets</h3><p>Choose additions by course. Confirm the school year for undated responses. Existing students, past attendance and groups stay unchanged.</p><div data-list></div><nav style="position:sticky;bottom:0;background:#342b46;padding:8px"><button data-cancel>Cancel</button><button class="gold grow" data-apply disabled>Add selected</button></nav>'
+ const apply=panel.querySelector('[data-apply]')
+ function picked(){return choices.filter(x=>x.box.checked).map(x=>[x.cid,x.s])}
+ function count(){let n=picked().length;apply.disabled=!n;apply.textContent='Add selected ('+n+')'}
+ for(let c of classes){
+  const plan=rosterPlan(c,rows),box=document.createElement('div')
+  box.style.cssText='border-top:1px solid #78638c;padding:14px 0'
+  box.innerHTML='<h3>'+esc(c.section)+' · '+esc(c.courseName||c.courseCode||'Untitled')+'</h3><small>'+esc([c.year,c.semester].filter(Boolean).join(' · ')||'Year unspecified')+' · '+c.students.filter(s=>!s.dropped).length+' active · '+(plan.count?plan.add.length+' additions':'No matching rows')+'</small>'
+  for(let s of plan.add){
+   const label=document.createElement('label')
+   label.style.cssText='display:flex;align-items:center;gap:12px;min-height:44px'
+   label.innerHTML='<input type="checkbox" style="width:22px;height:22px;min-height:0;margin:0"><span>'+name(s)+'<br><small>'+esc(s.number)+' · '+esc(s.year||'Undated')+'</small></span>'
+   let input=label.querySelector('input');input.onchange=count
+   choices.push({box:input,cid:c.id,s});box.append(label)
+  }
+  if(plan.review.length){
+   const note=document.createElement('p')
+   note.textContent='Skipped for manual review (identity or program mismatch) — '+plan.review.map(s=>s.firstName+' '+s.lastName).join(', ')
+   box.append(note)
+  }
+  panel.querySelector('[data-list]').append(box)
+ }
+ panel.querySelector('[data-cancel]').onclick=()=>panel.close()
+ apply.onclick=async()=>{
+  try{
+   const next=appendRoster(book,picked())
+   panel.close()
+   if(change(next))await sync()
+  }catch(e){alert('Roster check failed. '+e.message)}
+ }
+ panel.onclose=()=>panel.remove();document.body.append(panel);panel.showModal();say('Review additions before saving.')
+ }catch(e){say('Roster check stopped · '+e.message)}
+ finally{busy=false;controls()}
+}
