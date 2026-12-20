@@ -14,10 +14,11 @@ function validate(b){
 }
 let raw=localStorage.getItem(key),book=validate(JSON.parse(raw)||{format:'ClassRecordRPG',version:1,classes:[]}),idx=-1,tab=0,archive=false,day=new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10)
 function save(next=book){
+ if(mode!=="legacy")return change(next)
  try{check(localStorage.getItem(key)===raw);let data=JSON.stringify(validate(next));localStorage.setItem(key,data);raw=data;book=next;render();return true}
  catch(e){alert(e.message+' Check storage and reload if another window changed records.');location.reload();return false}
 }
-onstorage=e=>{if(e.key===key)location.reload()}
+onstorage=e=>{if(e.key===key&&mode==='legacy')location.reload()}
 function edit(title,fields,obj,done,extra=''){
  $('section').innerHTML='<h3>'+title+'</h3>'+fields.map(([k,l,r])=>'<label>'+l+'<input name="'+k+'" value="'+esc(obj[k])+'" '+(r?'required pattern=".*\\S.*"':'')+'></label>').join('')+extra
  form.onsubmit=e=>{e.preventDefault();let v=Object.fromEntries([...new FormData(form)].map(([k,v])=>[k,v.trim()]));if(done(v)!==false)dialog.close()};dialog.showModal()
@@ -46,7 +47,7 @@ function photo(s){
 }
 function portrait(s,big=false){
  const src=photo(s),size=big?144:52
- return '<span style="display:inline-grid;grid-template:100% / 100%;place-items:center;background:#493858;border-radius:12px;overflow:hidden;width:'+size+'px;height:'+size+'px;vertical-align:middle;'+(big?'':'float:left;margin-right:12px;')+'"><span style="grid-area:1/1">'+esc((s.firstName[0]||'')+(s.lastName[0]||''))+'</span>'+(src?'<img referrerpolicy="no-referrer" alt="" loading="lazy" style="grid-area:1/1;width:100%;min-width:0;min-height:0;object-fit:cover;width:100%;height:100%;image-rendering:auto;background:#493858" src="'+esc(src)+'" onerror="this.hidden=true">':'')+'</span>'
+ return '<span style="display:inline-grid;grid-template:100% / 100%;place-items:center;background:#493858;border-radius:12px;overflow:hidden;width:'+size+'px;height:'+size+'px;vertical-align:middle;'+(big?'':'float:left;margin-right:12px;')+'"><span style="grid-area:1/1">'+esc((s.firstName[0]||'')+(s.lastName[0]||''))+'</span>'+(src?'<img referrerpolicy="no-referrer" alt="" loading="lazy" style="grid-area:1/1;width:100%;min-width:0;min-height:0;object-fit:cover;width:100%;height:100%;image-rendering:auto;background:#493858" '+(fileFor(s)?'data-pic="'+esc(fileFor(s))+'"':'src="'+esc(src)+'"')+' onerror="this.hidden=true">':'')+'</span>'
 }
 function inspectMember(c,s,editMember){
  const panel=document.createElement('dialog')
@@ -66,14 +67,14 @@ function inspectMember(c,s,editMember){
    link.target='_blank';link.rel='noreferrer';link.textContent='Open original in Drive';link.style.color='#ffda89'
    note.after(link)
   }
-  pic.onerror=()=>{pic.hidden=true;note.textContent='Photo unavailable. Check your connection or Drive access.'}
+  pic.onerror=()=>{pic.hidden=true;note.textContent='Enable Drive photos or refresh your offline copy.'}
   pic.parentElement.style.cursor='zoom-in'
   pic.parentElement.onclick=()=>{let box=pic.parentElement;box.style.width=box.style.height=box.style.width==='144px'?Math.min(panel.clientWidth-50,410)+'px':'144px';pic.style.objectFit=box.style.width==='144px'?'cover':'contain'}
  }else note.textContent='No usable photo in this record'
- panel.showModal()
+ panel.showModal();observePics(panel)
 }
 
-function render(){
+function draw(){
  let c=book.classes[idx],actions=[]
  function btn(label,fn,cls=''){return '<button class="'+cls+'" data-i="'+(actions.push(fn)-1)+'">'+label+'</button>'}
  main.onclick=e=>{let b=e.target.closest('button[data-i]');if(b)actions[b.dataset.i]()}
@@ -110,5 +111,4 @@ $('#backup').onclick=()=>{let a=document.createElement('a');a.href=URL.createObj
 $('#restore').onclick=()=>$('#file').click()
 $('#file').onchange=async e=>{let f=e.target.files[0];if(!f)return;e.target.value=''
  try{let b=validate(JSON.parse(await f.text()));if(confirm('Replace all web records with '+b.classes.length+' parties and '+b.classes.reduce((n,c)=>n+c.students.length,0)+' members? Save a backup first if needed.')){idx=-1;archive=false;save(b)}}catch{alert('Invalid backup. Your records are unchanged.')}}
-render()
-if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').then(()=>navigator.serviceWorker.ready).then(()=>$('#state').textContent='Offline ready · 1.1').catch(()=>$('#state').textContent='Offline unavailable')
+if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').then(()=>navigator.serviceWorker.ready).then(()=>$('#state').textContent='App ready · 2.0').catch(()=>$('#state').textContent='Offline unavailable')
